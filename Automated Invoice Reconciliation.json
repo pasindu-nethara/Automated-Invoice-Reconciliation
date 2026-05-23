@@ -1,0 +1,423 @@
+{
+  "name": "Automated Invoice Reconciliation",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "has:attachment subject:Invoice"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "06fc52c6-8154-4982-90c2-eac5008d1a77",
+      "name": "Gmail Trigger",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "yYQNrqba63KyoJA8",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "document",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-2.5-flash",
+          "mode": "list",
+          "cachedResultName": "models/gemini-2.5-flash"
+        },
+        "text": "You are an expert Financial Analyst and OCR Data Engineer. \nYour task is to extract specific data points from the attached invoice file and return them in a strict JSON format.\n\n### TARGET DATA TO EXTRACT:\n1. \"vendor_name\": The name of the company or person issuing the invoice.\n2. \"invoice_date\": The date the invoice was issued (NOT the due date).\n3. \"total_amount\": The final grand total to be paid (after tax/vat).\n\n### TRANSFORMATION RULES (CRITICAL):\n- DATE FORMAT: Convert all dates to \"YYYY-MM-DD\" format. (e.g., \"12th Oct 2025\" -> \"2025-10-12\").\n- AMOUNT FORMAT: Return ONLY a number (float). Remove all currency symbols ($, €, USD, LKR) and commas. (e.g., \"$1,200.50\" -> 1200.50).\n- VENDOR NAME: Use the most prominent business name on the header.\n\n### ERROR HANDLING:\n- If multiple amounts appear, look for keywords like \"Total\", \"Grand Total\", \"Amount Due\", or \"Total Payable\". Do not pick \"Subtotal\".\n- If the document is unreadable or not an invoice, return: {\"error\": \"Invalid Document\"}\n\n### OUTPUT FORMAT:\nReturn ONLY the raw JSON object. Do not include markdown formatting (like ```json).\n\nExample Output:\n{\n  \"vendor_name\": \"Acme Cloud Services\",\n  \"invoice_date\": \"2025-10-15\",\n  \"total_amount\": 654.50\n}",
+        "inputType": "binary",
+        "binaryPropertyName": "attachment_0",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1,
+      "position": [
+        208,
+        0
+      ],
+      "id": "c8a97861-c580-4ab7-8053-88474d2c167b",
+      "name": "Analyze document",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "ntzJjlEDwPiFjTvj",
+          "name": "Google Gemini(PaLM) Api account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the \"stringified\" JSON text from the AI response\nconst rawText = $input.first().json.content.parts[0].text;\n\n// Clean up: Sometimes AI adds markdown like ```json ... ```. This removes it.\nconst cleanText = rawText.replace(/```json|```/g, '').trim();\n\n// Parse the text into a real Javascript Object\nconst invoiceData = JSON.parse(cleanText);\n\n// Return the clean object\nreturn invoiceData;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        416,
+        0
+      ],
+      "id": "77786d3e-884f-4cf8-a465-542bc39ce198",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1hnyWj5EDxk1Xuo-Jb2XF59EGPfniAISl6AihqaqbIh8/edit?gid=1540658514#gid=1540658514",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1540658514,
+          "mode": "list",
+          "cachedResultName": "sheet01",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1hnyWj5EDxk1Xuo-Jb2XF59EGPfniAISl6AihqaqbIh8/edit#gid=1540658514"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        624,
+        0
+      ],
+      "id": "34fa7c51-6b26-4cb1-bd51-38d032661425",
+      "name": "Get row(s) in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3KUadF5Mwq0h6D6n",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Get the Invoice Data from the previous node\n// REPLACE 'Code' with the exact name of your node that has the Invoice JSON!\nconst invoiceNodeData = $('Code in JavaScript').first().json; \n\n// 2. Get the Bank Ledger Data (Checking all rows from the input)\nconst bankLedger = $input.all();\n\n// 3. Define our search targets\nconst targetAmount = parseFloat(invoiceNodeData.total_amount);\nconst targetDate = new Date(invoiceNodeData.invoice_date);\n\nlet bestMatch = null;\n\n// 4. Loop through every bank transaction to find a match\nfor (const item of bankLedger) {\n  const row = item.json;\n  const bankAmount = parseFloat(row['Withdrawal Amount']);\n  const bankDate = new Date(row['Date (YYYY-MM-DD)']);\n\n  // Check 1: Does the Amount match exactly?\n  if (bankAmount === targetAmount) {\n    \n    // Check 2: Is the date within a 3-day buffer?\n    // Calculate difference in milliseconds\n    const diffTime = Math.abs(bankDate - targetDate);\n    // Convert to days\n    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); \n\n    if (diffDays <= 3) {\n      bestMatch = row;\n      break; // Stop searching once we find the first valid match\n    }\n  }\n}\n\n// 5. Return the result\nif (bestMatch) {\n  return {\n    json: {\n      status: \"Match Found\",\n      invoice_id: invoiceNodeData.vendor_name,\n      matched_row_number: bestMatch.row_number,\n      bank_transaction_id: bestMatch['Transaction ID'],\n      difference_in_days: Math.ceil(Math.abs(new Date(bestMatch['Date (YYYY-MM-DD)']) - targetDate) / (1000 * 60 * 60 * 24))\n    }\n  };\n} else {\n  return {\n    json: {\n      status: \"No Match\",\n      invoice_id: invoiceNodeData.vendor_name,\n      invoice_amount: targetAmount,\n      invoice_date: invoiceNodeData.invoice_date\n    }\n  };\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        832,
+        0
+      ],
+      "id": "6519cf42-342e-4a4b-b28a-2eff9bd8fbba",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "df6935ab-638a-470c-a41c-75baba9e94f5",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "Match Found",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1040,
+        0
+      ],
+      "id": "cc8c94fb-50ad-491d-9097-782037945717",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1hnyWj5EDxk1Xuo-Jb2XF59EGPfniAISl6AihqaqbIh8/edit?gid=1540658514#gid=1540658514",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1540658514,
+          "mode": "list",
+          "cachedResultName": "sheet01",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1hnyWj5EDxk1Xuo-Jb2XF59EGPfniAISl6AihqaqbIh8/edit#gid=1540658514"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Transaction ID": "={{ $json.bank_transaction_id }}",
+            "Status": "Reconciled"
+          },
+          "matchingColumns": [
+            "Transaction ID"
+          ],
+          "schema": [
+            {
+              "id": "Transaction ID",
+              "displayName": "Transaction ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Date (YYYY-MM-DD)",
+              "displayName": "Date (YYYY-MM-DD)",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Description",
+              "displayName": "Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Withdrawal Amount",
+              "displayName": "Withdrawal Amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1248,
+        -96
+      ],
+      "id": "2b98fec8-6fa6-4edd-a673-a3e68bbcaa61",
+      "name": "Update row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3KUadF5Mwq0h6D6n",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1s-tU13uvktxycKNfcoR1qLBFUze50zPiWoRABNa-gCo/edit?gid=0#gid=0",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1s-tU13uvktxycKNfcoR1qLBFUze50zPiWoRABNa-gCo/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Name": "={{ $('Code in JavaScript').first().json.vendor_name }}",
+            "Date (YYYY-MM-DD)": "={{ $('Code in JavaScript').first().json.invoice_date }}",
+            "Amount": "={{ $('Code in JavaScript').first().json.total_amount }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Date (YYYY-MM-DD)",
+              "displayName": "Date (YYYY-MM-DD)",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Amount",
+              "displayName": "Amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1248,
+        96
+      ],
+      "id": "8c4afa66-fe8a-42c1-9478-7233fd01bfec",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3KUadF5Mwq0h6D6n",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Analyze document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze document": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s) in sheet": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Update row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "3e99bf79-ff0b-41d5-a37a-2e88c145ebeb",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0c3ca7587fd9b3c6a0e579717b71fb73701e8ec9ea04060ff7b07bad8e51e5bf"
+  },
+  "id": "3YNaVHp5LopbBlfu",
+  "tags": []
+}
